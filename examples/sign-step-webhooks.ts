@@ -55,7 +55,7 @@ class WebhookListener {
     predicate: (env: WebhookEnvelope) => boolean,
     timeoutMs: number,
     label: string,
-  ): Promise<WebhookEnvelope> {
+  ): Promise<WebhookEnvelope | null> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const remaining = deadline - Date.now();
@@ -71,7 +71,7 @@ class WebhookListener {
         `  (skipping webhook event — ${label} not satisfied; type=${next.type} id=${next.id})`,
       );
     }
-    throw new Error(`Timed out waiting for: ${label}`);
+    return null;
   }
 }
 
@@ -164,6 +164,9 @@ try {
     60_000,
     'signature_requested',
   );
+  if (!sigEnvelope) {
+    throw new Error('Timed out waiting for signature_requested');
+  }
   const stepObj = sigEnvelope.data.object;
   const stepId: string = stepObj.id;
 
@@ -214,16 +217,22 @@ try {
     throw new Error(`POST sign failed: ${submitRes.status} ${await submitRes.text()}`);
   }
 
-  console.log(`Awaiting step ${stepId} status=completed ...`);
+  console.log(`Signature submitted for step ${stepId}. Waiting for completion ...`);
   const completedEnvelope = await listener.awaitEventWhere(
     (e) => e?.data?.object?.id === stepId && e?.data?.object?.status === 'completed',
     5 * 60 * 1000,
     `step ${stepId} status=completed`,
   );
-  const completedStep = completedEnvelope.data.object;
-  console.log(
-    `Rebalance complete. step.id=${completedStep.id} status=${completedStep.status} completed_at=${completedStep.completed_at}`,
-  );
+  if (completedEnvelope) {
+    const completedStep = completedEnvelope.data.object;
+    console.log(
+      `Rebalance complete. step.id=${completedStep.id} status=${completedStep.status} completed_at=${completedStep.completed_at}`,
+    );
+  } else {
+    console.warn(
+      `Settlement unknown for step ${stepId}. Check GET /v1/treasury/rebalances/${rebalanceId} before taking further action. Do not sign again or create a replacement while the outcome is unknown.`,
+    );
+  }
 } finally {
   server.closeAllConnections();
   server.close();

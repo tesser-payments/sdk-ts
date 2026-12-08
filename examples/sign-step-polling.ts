@@ -151,7 +151,7 @@ const submitRes = await authedFetch(
 );
 await jsonOrThrow(submitRes, 'POST step sign');
 
-console.log("Polling until step's status is `completed` ...");
+console.log(`Signature submitted for step ${pendingStep.id}. Waiting for completion ...`);
 const completedDeadline = Date.now() + COMPLETED_TIMEOUT_MS;
 let lastStatus: string | undefined;
 // biome-ignore lint/suspicious/noExplicitAny: step DTO shape mirrors API
@@ -181,8 +181,12 @@ while (Date.now() < completedDeadline) {
   }
   await sleep(POLL_INTERVAL_MS);
 }
-if (!finalStep) throw new Error(`Step did not complete within ${COMPLETED_TIMEOUT_MS}ms`);
-
-console.log(
-  `Rebalance complete. step.id=${finalStep.id} status=${finalStep.status} completed_at=${finalStep.completed_at}`,
-);
+if (finalStep) {
+  console.log(
+    `Rebalance complete. step.id=${finalStep.id} status=${finalStep.status} completed_at=${finalStep.completed_at}`,
+  );
+} else {
+  console.warn(
+    `Settlement unknown for step ${pendingStep.id}. Check GET /v1/treasury/rebalances/${rebalanceId} before taking further action. Do not sign again or create a replacement while the outcome is unknown.`,
+  );
+}

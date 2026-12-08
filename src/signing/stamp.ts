@@ -1,7 +1,7 @@
 // src/signing/stamp.ts
 import { ApiKeyStamper } from '@turnkey/api-key-stamper';
 import { StampError } from '../internal/errors.js';
-import type { SigningConfig } from '../internal/types.js';
+import type { SignedStepResult, SigningConfig } from '../internal/types.js';
 
 export interface StampResult {
   stampHeaderName: string;
@@ -31,4 +31,16 @@ export async function stamp(
   } catch (cause) {
     throw new StampError('Turnkey ApiKeyStamper.stamp failed', { cause });
   }
+}
+
+export async function stampStep(signing: SigningConfig, body: string): Promise<SignedStepResult> {
+  const stamped = await stamp(
+    { publicKey: signing.publicKey, privateKey: signing.privateKey },
+    body,
+  );
+  const composite = JSON.stringify({ body, stamp: stamped.stampHeaderValue });
+  return {
+    signature: Buffer.from(composite, 'utf-8').toString('base64'),
+    metadata: { ...stamped, body },
+  };
 }
