@@ -130,15 +130,27 @@ env var, cast it at that boundary.
 Supported networks are `BASE`, `BASE_SEPOLIA`, `ETHEREUM`, `ETHEREUM_SEPOLIA`,
 `POLYGON`, `POLYGON_AMOY`, `SOLANA`, `TEMPO`, and `TEMPO_MODERATO`.
 
-### Tempo transfers
+### Sponsored transfers
 
-1. Pass the Tempo transaction Tesser provides (`0x76...`), your wallet
-   address, and `TEMPO` or `TEMPO_MODERATO` to `signStep`.
-2. The SDK authorizes the transaction with your API key, without changing
-   it. Submit the returned `signature` to the Tesser signing endpoint.
-3. Tesser completes the transfer, broadcasts it, and pays the network fee.
+On Base, Ethereum, Polygon and their testnets, pass the EIP-1559 transaction
+(`0x02...`) Tesser returned. On Tempo and Tempo Moderato, pass the native
+Tempo transaction (`0x76...`). Use the same wallet address and network as the step.
 
-Unknown networks raise `TesserConfigError` before anything is signed.
+`signStep` signs a request for Turnkey to execute one call on that chain.
+Your application submits the returned `signature` to Tesser as usual.
+Tesser checks the call and forwards the signed request to Turnkey.
+Turnkey chooses the nonce and gas settings, broadcasts the transaction and
+pays the network fee.
+
+Upgrade all signers that share a wallet on the same network together.
+Once Tesser records the first sponsored request for that wallet on that
+network, it permanently rejects legacy signatures there. This happens
+before Turnkey responds.
+
+Solana steps still sign the original transaction. Unsupported networks raise
+`TesserConfigError`. A chain mismatch, missing destination or malformed access
+list raises `TesserSigningError`. Tempo transactions must contain exactly one
+call and no validity window. The sponsored request cannot preserve a time limit.
 
 ## Error handling
 

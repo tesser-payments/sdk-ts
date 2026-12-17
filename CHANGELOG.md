@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `signStep` now requests sponsored transfers on Base, Ethereum, Polygon,
+  their testnets, Tempo and Tempo Moderato. Turnkey pays the network fee.
+  Keep using the same inputs and submit the returned signature as usual.
+  Solana signing is unchanged.
+- Upgrade all signers that use the same wallet on a network together.
+  Once Tesser records the first sponsored request, it permanently rejects
+  legacy signatures for that wallet on that network, even if Turnkey later
+  declines the request.
+
 ## [0.2.1] — 2026-11-19
 
 ### Deprecated

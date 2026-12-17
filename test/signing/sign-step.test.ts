@@ -1,26 +1,28 @@
+import { createECDH, generateKeyPairSync, verify } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TesserConfigError } from '../../src/internal/errors.js';
-import type { SigningConfig, StepForSigning } from '../../src/internal/types.js';
-import { signStep } from '../../src/signing/sign-step.js';
-import * as stampModule from '../../src/signing/stamp.js';
+import {
+  LocalSigner,
+  type SignedStepResult,
+  type SupportedNetwork,
+  TesserConfigError,
+  TesserSigningError,
+} from '../../src/index.js';
+import fixtures from '../fixtures/sponsored-signing.json';
 
-const signing: SigningConfig = {
-  publicKey: '02'.padEnd(66, 'a'),
-  privateKey: 'b'.repeat(64),
+const keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const privateKey = keys.privateKey.export({ format: 'jwk' });
+const apiKey = createECDH('prime256v1');
+apiKey.setPrivateKey(Buffer.from(privateKey.d as string, 'base64url'));
+
+const signing = {
+  publicKey: apiKey.getPublicKey('hex', 'compressed'),
+  privateKey: apiKey.getPrivateKey('hex').padStart(64, '0'),
   enclaveId: 'org_test',
 };
-
-const baseStep: StepForSigning = {
-  unsignedTransaction: '0x02deadbeef',
-  signWith: '0xabc',
-  network: 'BASE_SEPOLIA',
-};
+const signer = new LocalSigner({ signing });
+const signWith = '0x34826A8579512E428f57A0B1d5a803A09324c53c';
 
 beforeEach(() => {
-  vi.spyOn(stampModule, 'stamp').mockResolvedValue({
-    stampHeaderName: 'X-Stamp',
-    stampHeaderValue: 'fake-stamp-value',
-  });
   vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
 });
 
@@ -28,90 +30,82 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('signStep', () => {
-  it.each(['TEMPO', 'TEMPO_MODERATO'] as const)(
-    'stamps the approved native transaction on %s',
-    async (network) => {
-      const step: StepForSigning = {
-        ...baseStep,
-        network,
-        unsignedTransaction: '0x76deadbeef',
-      };
-      const result = await signStep(signing, step);
-      const envelope = JSON.parse(Buffer.from(result.signature, 'base64').toString('utf-8'));
-      const body = JSON.parse(envelope.body);
-      expect(body).toEqual({
-        type: 'ACTIVITY_TYPE_SIGN_TRANSACTION_V2',
-        timestampMs: '1700000000000',
-        organizationId: signing.enclaveId,
-        parameters: {
-          type: 'TRANSACTION_TYPE_TEMPO',
-          signWith: step.signWith,
-          unsignedTransaction: step.unsignedTransaction,
-        },
-      });
-      expect(envelope.stamp).toBe('fake-stamp-value');
-      expect(envelope).toEqual({
-        body: result.metadata.body,
-        stamp: result.metadata.stampHeaderValue,
-      });
-      expect(stampModule.stamp).toHaveBeenCalledOnce();
-      expect(stampModule.stamp).toHaveBeenCalledWith(
-        { publicKey: signing.publicKey, privateKey: signing.privateKey },
-        envelope.body,
-      );
-    },
-  );
+function verifiedBody(result: SignedStepResult) {
+  const envelope = JSON.parse(Buffer.from(result.signature, 'base64').toString('utf-8'));
+  expect(envelope).toEqual({
+    body: result.metadata.body,
+    stamp: result.metadata.stampHeaderValue,
+  });
+  expect(result.metadata.stampHeaderName).toBe('X-Stamp');
+  const stamp = JSON.parse(Buffer.from(envelope.stamp, 'base64url').toString('utf-8'));
+  expect(stamp.publicKey).toBe(signing.publicKey);
+  expect(
+    verify(
+      'sha256',
+      Buffer.from(envelope.body),
+      keys.publicKey,
+      Buffer.from(stamp.signature, 'hex'),
+    ),
+  ).toBe(true);
+  return JSON.parse(envelope.body);
+}
 
-  it('builds ACTIVITY_TYPE_SIGN_TRANSACTION_V2 body with correct fields', async () => {
-    const result = await signStep(signing, baseStep);
-
-    const parsedBody = JSON.parse(result.metadata.body);
-    expect(parsedBody).toEqual({
-      type: 'ACTIVITY_TYPE_SIGN_TRANSACTION_V2',
+describe('LocalSigner.signStep', () => {
+  it.each(fixtures.valid)('signs one sponsored call on $network', async (fixture) => {
+    const result = await signer.signStep({
+      network: fixture.network as SupportedNetwork,
+      unsignedTransaction: fixture.unsignedTransaction,
+      signWith,
+    });
+    expect(verifiedBody(result)).toEqual({
+      type: 'ACTIVITY_TYPE_ETH_SEND_TRANSACTION_V2',
       timestampMs: '1700000000000',
-      organizationId: 'org_test',
+      organizationId: signing.enclaveId,
       parameters: {
-        signWith: '0xabc',
-        unsignedTransaction: '0x02deadbeef',
-        type: 'TRANSACTION_TYPE_ETHEREUM',
+        from: signWith,
+        caip2: fixture.caip2,
+        sponsor: true,
+        calls: [fixture.call],
       },
     });
   });
 
-  it('maps SOLANA network correctly', async () => {
-    const result = await signStep(signing, { ...baseStep, network: 'SOLANA' });
-    const parsedBody = JSON.parse(result.metadata.body);
-    expect(parsedBody.parameters.type).toBe('TRANSACTION_TYPE_SOLANA');
-  });
-
-  it('returns signature as base64(JSON({body, stamp}))', async () => {
-    const result = await signStep(signing, baseStep);
-    const decoded = Buffer.from(result.signature, 'base64').toString('utf-8');
-    const parsed = JSON.parse(decoded);
-    expect(parsed.body).toBe(result.metadata.body);
-    expect(parsed.stamp).toBe('fake-stamp-value');
-  });
-
-  it('passes correct keys to stamp()', async () => {
-    await signStep(signing, baseStep);
-    expect(stampModule.stamp).toHaveBeenCalledWith(
-      { publicKey: signing.publicKey, privateKey: signing.privateKey },
-      expect.any(String),
-    );
-  });
-
-  it('returns metadata with X-Stamp header info', async () => {
-    const result = await signStep(signing, baseStep);
-    expect(result.metadata.stampHeaderName).toBe('X-Stamp');
-    expect(result.metadata.stampHeaderValue).toBe('fake-stamp-value');
-  });
-
-  it('throws TesserConfigError for unsupported network', async () => {
+  it.each(fixtures.invalid)('rejects $description', async (fixture) => {
     await expect(
-      // biome-ignore lint/suspicious/noExplicitAny: bypassing the SupportedNetwork union to exercise the runtime defensive path
-      signStep(signing, { ...baseStep, network: 'NOPE' as any }),
+      signer.signStep({
+        network: fixture.network as SupportedNetwork,
+        unsignedTransaction: fixture.unsignedTransaction,
+        signWith,
+      }),
+    ).rejects.toBeInstanceOf(TesserSigningError);
+  });
+
+  it('still signs the original Solana transaction', async () => {
+    const step = {
+      network: 'SOLANA',
+      signWith: '11111111111111111111111111111111',
+      unsignedTransaction: '0xdeadbeef',
+    } as const;
+    const result = await signer.signStep(step);
+    expect(verifiedBody(result)).toEqual({
+      type: 'ACTIVITY_TYPE_SIGN_TRANSACTION_V2',
+      timestampMs: '1700000000000',
+      organizationId: signing.enclaveId,
+      parameters: {
+        type: 'TRANSACTION_TYPE_SOLANA',
+        signWith: step.signWith,
+        unsignedTransaction: step.unsignedTransaction,
+      },
+    });
+  });
+
+  it.each(['STELLAR', 'NOPE', 'constructor'])('rejects unsupported network %s', async (network) => {
+    await expect(
+      signer.signStep({
+        network: network as SupportedNetwork,
+        unsignedTransaction: '0x02deadbeef',
+        signWith,
+      }),
     ).rejects.toBeInstanceOf(TesserConfigError);
-    expect(stampModule.stamp).not.toHaveBeenCalled();
   });
 });
